@@ -1,12 +1,20 @@
 import React from 'react';
-import { 
-  CheckSquare, 
-  Square, 
-  Link2 
+import {
+  CheckSquare,
+  Square,
+  Link2,
+  Folder,
+  Pencil,
+  Trash2,
 } from 'lucide-react';
 
 export default function FileGridView({
   files,
+  folders = [],
+  folderItemCounts = {},
+  onOpenFolder,
+  onRenameFolder,
+  onDeleteFolder,
   selectedIds,
   toggleSelect,
   setSelectedFile,
@@ -16,6 +24,53 @@ export default function FileGridView({
 }) {
   return (
     <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 md:gap-4">
+      {folders.map((folder) => {
+        const count = folderItemCounts[folder.id] || 0;
+        return (
+          <div
+            key={`folder-${folder.id}`}
+            onClick={() => onOpenFolder && onOpenFolder(folder.id)}
+            className="bg-white dark:bg-[#13151c] border border-gray-200 dark:border-[#1f2130] rounded-xl p-4 hover:border-[#4f6ef7]/50 transition-all duration-200 cursor-pointer group relative"
+          >
+            <div className="absolute top-3 right-3 z-10 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+              {onRenameFolder && (
+                <button
+                  onClick={(e) => { e.stopPropagation(); onRenameFolder(folder); }}
+                  title="Rename folder"
+                  className="p-1.5 rounded-lg bg-white/90 dark:bg-[#13151c]/90 text-gray-400 hover:text-gray-900 dark:hover:text-[#e8e9f0] border border-gray-200 dark:border-[#1f2130]"
+                >
+                  <Pencil size={12} />
+                </button>
+              )}
+              {onDeleteFolder && (
+                <button
+                  onClick={(e) => { e.stopPropagation(); onDeleteFolder(folder); }}
+                  title="Delete folder"
+                  className="p-1.5 rounded-lg bg-white/90 dark:bg-[#13151c]/90 text-gray-400 hover:text-[#e05c5c] border border-gray-200 dark:border-[#1f2130]"
+                >
+                  <Trash2 size={12} />
+                </button>
+              )}
+            </div>
+            <div className="w-full aspect-[4/3] bg-[#4f6ef7]/10 rounded-lg mb-3 flex flex-col items-center justify-center group-hover:bg-[#4f6ef7]/15 transition-colors">
+              <Folder size={34} className="text-[#4f6ef7] mb-1.5" />
+              <span className="text-[10px] text-[#4f6ef7] uppercase tracking-wider">Folder</span>
+            </div>
+            <p className="text-sm font-medium truncate mb-1 text-gray-900 dark:text-[#e8e9f0]">
+              {folder.name}
+            </p>
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] text-gray-500 dark:text-[#555870]">
+                {count} {count === 1 ? 'item' : 'items'}
+              </span>
+              <span className="text-[11px] text-gray-500 dark:text-[#555870]">
+                {folder.created_at ? new Date(folder.created_at).toLocaleDateString() : ''}
+              </span>
+            </div>
+          </div>
+        );
+      })}
+
       {files.map((file) => {
         const isSelected = selectedIds.has(file.id);
         return (

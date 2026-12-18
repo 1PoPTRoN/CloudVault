@@ -1,71 +1,95 @@
 import { createContext, useState, useContext, useEffect, useCallback, useRef } from 'react';
-import { loginApi, registerApi, googleAuthApi } from '../services/api';
+import {
+  loginApi,
+  registerApi,
+  googleAuthApi,
+  logoutApi,
+  refreshSessionApi,
+  setAccessToken,
+  clearAccessToken,
+  registerSessionInvalidatedHandler,
+} from '../services/api';
 
 const AuthContext = createContext();
 
-const SESSION_TIMEOUT_MS = 7 * 60 * 1000; // 7 minutes
+// Silently rotate the short-lived access token + HttpOnly refresh cookie every 12 minutes
+const SILENT_REFRESH_INTERVAL_MS = 12 * 60 * 1000;
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
-  const [token, setToken] = useState(localStorage.getItem('token'));
-  const timerRef = useRef(null);
+  const [token, setToken] = useState(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const refreshTimerRef = useRef(null);
 
-  const logout = useCallback(() => {
-    localStorage.removeItem('token');
-    localStorage.removeItem('user_name');
-    localStorage.removeItem('user_email');
-    localStorage.removeItem('auth_provider');
-    localStorage.removeItem('login_time');
+  const applySession = useCallback((data) => {
+    if (!data?.access_token) {
+      clearAccessToken();
+      setToken(null);
+      setUser(null);
+      return;
+    }
+    setAccessToken(data.access_token);
+    setToken(data.access_token);
+    setUser({
+      email: data.email || '',
+      name: data.full_name || 'User',
+      auth_provider: data.auth_provider || 'email',
+    });
+  }, []);
+
+  const logout = useCallback(async () => {
+    await logoutApi();
     setToken(null);
     setUser(null);
   }, []);
 
-  // Check if session has expired
-  const checkSessionExpiry = useCallback(() => {
-    const loginTime = localStorage.getItem('login_time');
-    if (!loginTime) return;
-    if (Date.now() - parseInt(loginTime, 10) > SESSION_TIMEOUT_MS) {
-      logout();
-    }
-  }, [logout]);
-
-  // On mount: restore user from localStorage OR logout if expired
+  // Register handler so api.js can clear React state if a refresh fails mid-session
   useEffect(() => {
-    if (token) {
-      const loginTime = localStorage.getItem('login_time');
-      // If no login_time stored (legacy session) or session expired → force logout
-      if (!loginTime || Date.now() - parseInt(loginTime, 10) > SESSION_TIMEOUT_MS) {
-        logout();
-        return;
-      }
-      const storedName = localStorage.getItem('user_name') || "User";
-      const storedEmail = localStorage.getItem('user_email') || "";
-      const storedProvider = localStorage.getItem('auth_provider') || 'email';
-      setUser({ email: storedEmail, name: storedName, auth_provider: storedProvider });
-    }
-  }, [token, logout]);
+    registerSessionInvalidatedHandler(() => {
+      setToken(null);
+      setUser(null);
+    });
+  }, []);
 
-  // Periodic session check every 30 seconds
+  // Bootstrap session on page load/reload via HttpOnly refresh cookie
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const data = await refreshSessionApi();
+      if (active) {
+        applySession(data);
+        setAuthLoading(false);
+      }
+    })();
+    return () => { active = false; };
+  }, [applySession]);
+
+  // Proactive silent JWT & cookie rotation while signed in (no 7-minute forced logout)
   useEffect(() => {
     if (!token) {
-      if (timerRef.current) clearInterval(timerRef.current);
+      if (refreshTimerRef.current) clearInterval(refreshTimerRef.current);
       return;
     }
-    timerRef.current = setInterval(checkSessionExpiry, 30 * 1000);
-    return () => { if (timerRef.current) clearInterval(timerRef.current); };
-  }, [token, checkSessionExpiry]);
+    refreshTimerRef.current = setInterval(async () => {
+      const data = await refreshSessionApi();
+      if (data?.access_token) {
+        applySession(data);
+      }
+    }, SILENT_REFRESH_INTERVAL_MS);
+
+    return () => {
+      if (refreshTimerRef.current) clearInterval(refreshTimerRef.current);
+    };
+  }, [token, applySession]);
 
   const login = async (email, password, name = null) => {
     const data = await loginApi(email, password);
-    const userName = name || data.full_name || localStorage.getItem('user_name') || "User";
-    const provider = data.auth_provider || 'email';
-    localStorage.setItem('token', data.access_token);
-    localStorage.setItem('user_name', userName);
-    localStorage.setItem('user_email', email);
-    localStorage.setItem('auth_provider', provider);
-    localStorage.setItem('login_time', String(Date.now()));
-    setToken(data.access_token);
-    setUser({ email, id: "user-id", name: userName, auth_provider: provider });
+    applySession({
+      ...data,
+      full_name: name || data.full_name || 'User',
+      email: data.email || email,
+      auth_provider: data.auth_provider || 'email',
+    });
   };
 
   const register = async (name, email, password) => {
@@ -75,21 +99,17 @@ export function AuthProvider({ children }) {
 
   const googleLogin = async (credential) => {
     const data = await googleAuthApi(credential);
-    localStorage.setItem('token', data.access_token);
-    localStorage.setItem('user_name', data.full_name || "User");
-    localStorage.setItem('user_email', data.email || "");
-    localStorage.setItem('auth_provider', 'google');
-    localStorage.setItem('login_time', String(Date.now()));
-    setToken(data.access_token);
-    setUser({ id: "user-id", name: data.full_name || "User", email: data.email || "", auth_provider: 'google' });
+    applySession({
+      ...data,
+      auth_provider: 'google',
+    });
   };
 
   return (
-    <AuthContext.Provider value={{ user, token, login, logout, register, googleLogin }}>
+    <AuthContext.Provider value={{ user, token, authLoading, login, logout, register, googleLogin }}>
       {children}
     </AuthContext.Provider>
   );
 }
 
 export const useAuth = () => useContext(AuthContext);
-

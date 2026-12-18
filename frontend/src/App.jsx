@@ -1,5 +1,5 @@
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
-import { AuthProvider } from "./context/AuthContext";
+import { AuthProvider, useAuth } from "./context/AuthContext";
 import Layout from "./components/Layout";
 import LoginPage from "./components/LoginPage";
 import FilesPage from "./components/FilesPage";
@@ -11,7 +11,14 @@ import ResetPasswordPage from "./login_signup/pages/ResetPasswordPage";
 import SharedLinksView from "./dashboard/pages/SharedLinksView";
 
 function PrivateRoute({ children }) {
-  const token = localStorage.getItem('token');
+  const { token, authLoading } = useAuth();
+  if (authLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-white dark:bg-[#0d0e14] text-gray-500 text-sm">
+        Loading session...
+      </div>
+    );
+  }
   if (!token) {
     return <Navigate to="/login" replace />;
   }

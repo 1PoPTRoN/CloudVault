@@ -18,7 +18,7 @@ import DesktopSidebar from './Layout/DesktopSidebar';
 import MobileSidebar from './Layout/MobileSidebar';
 import NavHeader from './Layout/NavHeader';
 import { useAuth } from '../context/AuthContext';
-import { fetchFilesApi, fetchTrashedFilesApi, fetchStorageStatsApi } from '../services/api';
+import { fetchFilesApi, fetchTrashedFilesApi, fetchStorageStatsApi, fetchFoldersApi } from '../services/api';
 
 const COLLAPSED_W = 72;
 const EXPANDED_W = 248;
@@ -33,7 +33,7 @@ const navItems = [
 export default function Layout() {
   const navigate = useNavigate();
   const location = useLocation();
-  const { user, logout } = useAuth();
+  const { user, token, logout } = useAuth();
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [showProfileMenu, setShowProfileMenu] = useState(false);
@@ -62,6 +62,7 @@ export default function Layout() {
   // Real data state
   const [files, setFiles] = useState([]);
   const [trashedFiles, setTrashedFiles] = useState([]);
+  const [folders, setFolders] = useState([]);
   const [storage, setStorage] = useState({ used_bytes: 0, limit_bytes: 10 * 1024 * 1024 * 1024, percentage: 0 });
 
   const isActive = (path) => location.pathname === path;
@@ -81,17 +82,17 @@ export default function Layout() {
     return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
   };
 
-  // Fetch data on mount
+  // Fetch data when authenticated token is available in memory
   useEffect(() => {
-    const token = localStorage.getItem('token');
     if (!token) return;
 
     const loadData = async () => {
       try {
-        const [active, trashed, stats] = await Promise.all([
+        const [active, trashed, stats, folderList] = await Promise.all([
           fetchFilesApi(),
           fetchTrashedFilesApi(),
           fetchStorageStatsApi(),
+          fetchFoldersApi(),
         ]);
 
         const formatFile = (f) => ({
@@ -103,6 +104,7 @@ export default function Layout() {
           date: f.uploaded_at ? new Date(f.uploaded_at).toLocaleDateString() : 'Unknown',
           rawDate: f.uploaded_at || '',
           url: f.url,
+          folder_id: f.folder_id || null,
           sharedBy: 'Me',
           share_token: f.share_token || null,
           share_expires_at: f.share_expires_at || null,
@@ -111,13 +113,14 @@ export default function Layout() {
 
         setFiles(active.map(formatFile));
         setTrashedFiles(trashed.map(formatFile));
+        setFolders(folderList || []);
         setStorage(stats);
       } catch (err) {
         console.error('Failed to load data', err);
       }
     };
     loadData();
-  }, []);
+  }, [token]);
 
   const handleNav = (path) => {
     navigate(path);
@@ -125,9 +128,9 @@ export default function Layout() {
     setShowProfileMenu(false);
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
     setShowProfileMenu(false);
-    logout();
+    await logout();
     navigate('/login');
   };
 
@@ -141,7 +144,8 @@ export default function Layout() {
   };
 
   const expanded = isHovered;
-  const storagePct = Math.round(storage.percentage || 0);
+  const rawPct = storage.percentage || (storage.limit_bytes > 0 ? (storage.used_bytes / storage.limit_bytes) * 100 : 0);
+  const storagePct = storage.used_bytes > 0 && rawPct < 1 ? Number(rawPct.toFixed(1)) : Math.round(rawPct);
 
   return (
     <div className={`flex h-screen w-full overflow-hidden font-sans transition-colors duration-200 ${isDark ? 'dark' : ''}`}>
@@ -208,7 +212,7 @@ export default function Layout() {
 
         {/* Content — theme-aware background */}
         <div className={`flex-1 overflow-y-auto ${isDark ? 'bg-[#0d0f14]' : 'bg-white'}`}>
-          <Outlet context={{ files, setFiles, trashedFiles, setTrashedFiles, searchQuery, storage, isDark, toggleTheme }} />
+          <Outlet context={{ files, setFiles, trashedFiles, setTrashedFiles, folders, setFolders, searchQuery, storage, setStorage, isDark, toggleTheme }} />
         </div>
       </main>
     </div>

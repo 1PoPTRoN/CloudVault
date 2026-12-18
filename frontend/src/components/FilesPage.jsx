@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import UploadModal from './UploadModal';
 import FileDetailPanel from './FileDetailPanel';
 import ShareModal from './ShareModal';
+import { FolderFormModal, MoveToFolderModal } from './FolderModals';
 
 // Sub-components
 import StatsOverview from './FilesPage/StatsOverview';
@@ -45,6 +46,9 @@ import {
   FileCode,
   Shield,
   Folder,
+  FolderInput,
+  Home,
+  ChevronRight,
   X,
   Check,
   ChevronDown,
@@ -54,10 +58,34 @@ import {
   permanentDeleteFileApi,
   restoreFileApi,
   uploadFileApi,
+  getDownloadUrlApi,
   fetchFilesApi,
   fetchTrashedFilesApi,
   fetchStorageStatsApi,
+  fetchFoldersApi,
+  createFolderApi,
+  renameFolderApi,
+  deleteFolderApi,
+  moveFileApi,
+  moveBulkFilesApi,
 } from '../services/api';
+
+const CATEGORY_MAP = {
+  documents: new Set(['PDF', 'DOC', 'DOCX', 'TXT', 'MD', 'RTF', 'CSV', 'XLS', 'XLSX', 'PPT', 'PPTX']),
+  images: new Set(['PNG', 'JPG', 'JPEG', 'GIF', 'SVG', 'WEBP', 'BMP', 'TIFF', 'ICO']),
+  media: new Set(['MP4', 'WEBM', 'MOV', 'AVI', 'MKV', 'MP3', 'WAV', 'M4A', 'FLAC', 'OGG', 'AAC']),
+  code: new Set(['JS', 'JSX', 'TS', 'TSX', 'PY', 'HTML', 'CSS', 'JSON', 'XML', 'YAML', 'YML', 'SQL', 'SH', 'JAVA', 'CPP', 'C', 'GO', 'RS']),
+  archives: new Set(['ZIP', 'RAR', '7Z', 'TAR', 'GZ']),
+};
+
+const CATEGORIES = [
+  { key: 'all', label: 'All' },
+  { key: 'documents', label: 'Documents' },
+  { key: 'images', label: 'Images' },
+  { key: 'media', label: 'Media' },
+  { key: 'code', label: 'Code' },
+  { key: 'archives', label: 'Archives' },
+];
 
 function getFileIcon(type, size) {
   const s = size || 18;
@@ -124,11 +152,16 @@ function getPageConfig(pathname) {
 
 export default function FilesPage() {
   const location = useLocation();
-  const { files: allFiles, setFiles, trashedFiles, setTrashedFiles, searchQuery, storage } = useOutletContext();
+  const { files: allFiles, setFiles, trashedFiles, setTrashedFiles, folders, setFolders, searchQuery, storage, setStorage } = useOutletContext();
 
   const [isUploadOpen, setIsUploadOpen] = useState(false);
   const [selectedFile, setSelectedFile] = useState(null);
   const [viewMode, setViewMode] = useState('list');
+  const [currentFolderId, setCurrentFolderId] = useState(null);
+  const [activeCategory, setActiveCategory] = useState('all');
+  const [isNewFolderOpen, setIsNewFolderOpen] = useState(false);
+  const [renamingFolder, setRenamingFolder] = useState(null);
+  const [moveTarget, setMoveTarget] = useState(null);
 
   // Sort & Filter
   const [sortField, setSortField] = useState('name');
@@ -158,6 +191,49 @@ export default function FilesPage() {
   const config = getPageConfig(location.pathname);
   const { title, subtitle, isShared, isTrash, isDashboard } = config;
 
+  // Build breadcrumb path for currentFolderId
+  const breadcrumbs = useMemo(() => {
+    const map = new Map((folders || []).map((f) => [f.id, f]));
+    const chain = [];
+    let cursor = currentFolderId;
+    const seen = new Set();
+    while (cursor && map.has(cursor) && !seen.has(cursor)) {
+      seen.add(cursor);
+      const node = map.get(cursor);
+      chain.unshift({ id: node.id, name: node.name });
+      cursor = node.parent_id || null;
+    }
+    return [{ id: null, name: 'My Files' }, ...chain];
+  }, [folders, currentFolderId]);
+
+  const currentFolderName = useMemo(() => {
+    if (!currentFolderId) return null;
+    return (folders || []).find((f) => f.id === currentFolderId)?.name || null;
+  }, [folders, currentFolderId]);
+
+  // Item counts per folder (direct subfolders + direct files)
+  const folderItemCounts = useMemo(() => {
+    const counts = {};
+    (folders || []).forEach((f) => {
+      if (f.parent_id) counts[f.parent_id] = (counts[f.parent_id] || 0) + 1;
+    });
+    allFiles.forEach((file) => {
+      if (file.folder_id) counts[file.folder_id] = (counts[file.folder_id] || 0) + 1;
+    });
+    return counts;
+  }, [folders, allFiles]);
+
+  // Folders visible in the current My Files view
+  const visibleFolders = useMemo(() => {
+    if (!isDashboard || activeCategory !== 'all' || filterType !== 'all') return [];
+    const list = folders || [];
+    if (searchQuery && searchQuery.trim() !== '') {
+      const q = searchQuery.toLowerCase();
+      return list.filter((f) => f.name.toLowerCase().includes(q));
+    }
+    return list.filter((f) => (f.parent_id || null) === currentFolderId);
+  }, [isDashboard, folders, currentFolderId, searchQuery, activeCategory, filterType]);
+
   // Filter by search query from Layout header
   const searchFiltered = useMemo(() => {
     if (!searchQuery || searchQuery.trim() === '') return allFiles;
@@ -168,17 +244,28 @@ export default function FilesPage() {
   // Get base files for current page
   const baseFiles = useMemo(() => {
     if (isTrash) return trashedFiles;
-    if (isDashboard) return searchFiltered;
+    if (isDashboard) {
+      if (searchQuery && searchQuery.trim() !== '') return searchFiltered;
+      if (activeCategory !== 'all' && currentFolderId === null) return searchFiltered;
+      return searchFiltered.filter((f) => (f.folder_id || null) === currentFolderId);
+    }
     if (isShared) return searchFiltered.filter((f) => f.sharedBy && f.sharedBy !== 'Me');
     // recent — sort by date desc, take last 10
     return [...searchFiltered].sort((a, b) => new Date(b.rawDate) - new Date(a.rawDate)).slice(0, 10);
-  }, [isShared, isTrash, isDashboard, searchFiltered, trashedFiles]);
+  }, [isShared, isTrash, isDashboard, searchFiltered, trashedFiles, currentFolderId, searchQuery, activeCategory]);
 
-  // Apply filter
+  // Apply smart category + extension filter
   const filteredFiles = useMemo(() => {
-    if (filterType === 'all') return baseFiles;
-    return baseFiles.filter((f) => f.type === filterType);
-  }, [baseFiles, filterType]);
+    let list = baseFiles;
+    if (activeCategory !== 'all' && CATEGORY_MAP[activeCategory]) {
+      const allowed = CATEGORY_MAP[activeCategory];
+      list = list.filter((f) => allowed.has((f.type || '').toUpperCase()));
+    }
+    if (filterType !== 'all') {
+      list = list.filter((f) => f.type === filterType);
+    }
+    return list;
+  }, [baseFiles, activeCategory, filterType]);
 
   // Apply sort
   const files = useMemo(() => {
@@ -209,13 +296,14 @@ export default function FilesPage() {
     return Array.from(types).sort();
   }, [baseFiles]);
 
-  // Clear selection when page changes
+  // Clear selection when page or folder changes
   const prevKey = useRef(config.key);
   if (prevKey.current !== config.key) {
     prevKey.current = config.key;
     setSelectedIds(new Set());
     setShowSortMenu(false);
     setShowFilterMenu(false);
+    setActiveCategory('all');
   }
 
 
@@ -260,6 +348,13 @@ export default function FilesPage() {
       if (file) {
         setTrashedFiles((prev) => [{ ...file, date: 'Deleted just now' }, ...prev]);
       }
+      setSelectedFile((prev) => (prev?.id === fileId ? null : prev));
+      setSelectedIds((prev) => {
+        if (!prev.has(fileId)) return prev;
+        const next = new Set(prev);
+        next.delete(fileId);
+        return next;
+      });
     } catch (err) {
       console.error('Delete failed', err);
     }
@@ -274,8 +369,18 @@ export default function FilesPage() {
       if (file) {
         setFiles((prev) => [{ ...file, date: 'Restored just now' }, ...prev]);
       }
+      setSelectedFile((prev) => (prev?.id === fileId ? null : prev));
     } catch (err) {
       console.error('Restore failed', err);
+    }
+  };
+
+  const refreshStorage = async () => {
+    try {
+      const stats = await fetchStorageStatsApi();
+      setStorage(stats);
+    } catch (err) {
+      console.error('Failed to refresh storage stats', err);
     }
   };
 
@@ -284,6 +389,8 @@ export default function FilesPage() {
     try {
       await permanentDeleteFileApi(fileId);
       setTrashedFiles((prev) => prev.filter((f) => f.id !== fileId));
+      setSelectedFile((prev) => (prev?.id === fileId ? null : prev));
+      await refreshStorage();
     } catch (err) {
       console.error('Permanent delete failed', err);
     }
@@ -297,6 +404,7 @@ export default function FilesPage() {
         [...selectedIds].map((id) => permanentDeleteFileApi(id))
       );
       setTrashedFiles((prev) => prev.filter((f) => !selectedIds.has(f.id)));
+      await refreshStorage();
     } else if (isDashboard) {
       // Soft delete → move to trash
       await Promise.allSettled(
@@ -306,6 +414,7 @@ export default function FilesPage() {
       setFiles((prev) => prev.filter((f) => !selectedIds.has(f.id)));
       setTrashedFiles((prev) => [...toTrash.map((f) => ({ ...f, date: 'Deleted just now' })), ...prev]);
     }
+    setSelectedFile((prev) => (prev && selectedIds.has(prev.id) ? null : prev));
     setSelectedIds(new Set());
   };
 
@@ -316,6 +425,7 @@ export default function FilesPage() {
     const toRestore = trashedFiles.filter((f) => selectedIds.has(f.id));
     setTrashedFiles((prev) => prev.filter((f) => !selectedIds.has(f.id)));
     setFiles((prev) => [...toRestore.map((f) => ({ ...f, date: 'Restored just now' })), ...prev]);
+    setSelectedFile((prev) => (prev && selectedIds.has(prev.id) ? null : prev));
     setSelectedIds(new Set());
   };
 
@@ -324,12 +434,12 @@ export default function FilesPage() {
       trashedFiles.map((f) => permanentDeleteFileApi(f.id))
     );
     setTrashedFiles([]);
+    setSelectedFile(null);
     setSelectedIds(new Set());
+    await refreshStorage();
   };
 
-  // Upload callback — refresh file list after upload
-  const handleUploadComplete = async () => {
-    setIsUploadOpen(false);
+  const refreshFilesAndStorage = async () => {
     try {
       const [active, stats] = await Promise.all([fetchFilesApi(), fetchStorageStatsApi()]);
       const formatFile = (f) => ({
@@ -341,31 +451,98 @@ export default function FilesPage() {
         date: f.uploaded_at ? new Date(f.uploaded_at).toLocaleDateString() : 'Unknown',
         rawDate: f.uploaded_at || '',
         url: f.url,
+        folder_id: f.folder_id || null,
         sharedBy: 'Me',
         share_token: f.share_token || null,
         share_expires_at: f.share_expires_at || null,
         share_password: f.share_password || null,
       });
       setFiles(active.map(formatFile));
+      setStorage(stats);
     } catch (err) {
       console.error('Failed to refresh files', err);
     }
   };
 
+  const handleCreateFolder = async (name) => {
+    const created = await createFolderApi(name, currentFolderId);
+    setFolders((prev) => [...prev, created].sort((a, b) => a.name.localeCompare(b.name)));
+  };
+
+  const handleRenameFolder = async (name) => {
+    if (!renamingFolder) return;
+    const updated = await renameFolderApi(renamingFolder.id, name);
+    setFolders((prev) =>
+      prev.map((f) => (f.id === updated.id ? updated : f)).sort((a, b) => a.name.localeCompare(b.name))
+    );
+  };
+
+  const handleDeleteFolder = async (folder) => {
+    if (!confirm(`Delete folder "${folder.name}"? Any files inside will be moved to Trash.`)) return;
+    try {
+      const res = await deleteFolderApi(folder.id);
+      const deletedIds = new Set(res.deleted_folder_ids || [folder.id]);
+      setFolders((prev) => prev.filter((f) => !deletedIds.has(f.id)));
+      if (currentFolderId && deletedIds.has(currentFolderId)) {
+        setCurrentFolderId(folder.parent_id || null);
+      }
+      const [active, trashed, stats] = await Promise.all([
+        fetchFilesApi(),
+        fetchTrashedFilesApi(),
+        fetchStorageStatsApi(),
+      ]);
+      const format = (f) => ({
+        id: f.id,
+        name: f.original_name || 'Untitled',
+        type: (f.original_name || '').split('.').pop()?.toUpperCase() || 'FILE',
+        size: f.file_size_bytes,
+        sizeLabel: formatBytes(f.file_size_bytes),
+        date: f.uploaded_at ? new Date(f.uploaded_at).toLocaleDateString() : 'Unknown',
+        rawDate: f.uploaded_at || '',
+        url: f.url,
+        folder_id: f.folder_id || null,
+        sharedBy: 'Me',
+        share_token: f.share_token || null,
+        share_expires_at: f.share_expires_at || null,
+        share_password: f.share_password || null,
+      });
+      setFiles(active.map(format));
+      setTrashedFiles(trashed.map(format));
+      setStorage(stats);
+    } catch (err) {
+      console.error('Failed to delete folder', err);
+    }
+  };
+
+  const handleMoveFiles = async (targetFolderId) => {
+    if (!moveTarget) return;
+    if (moveTarget.type === 'single') {
+      await moveFileApi(moveTarget.file.id, targetFolderId);
+      setFiles((prev) =>
+        prev.map((f) => (f.id === moveTarget.file.id ? { ...f, folder_id: targetFolderId } : f))
+      );
+      setSelectedFile((prev) =>
+        prev?.id === moveTarget.file.id ? { ...prev, folder_id: targetFolderId } : prev
+      );
+    } else if (moveTarget.type === 'bulk') {
+      const ids = moveTarget.fileIds;
+      await moveBulkFilesApi(ids, targetFolderId);
+      const idSet = new Set(ids);
+      setFiles((prev) => prev.map((f) => (idSet.has(f.id) ? { ...f, folder_id: targetFolderId } : f)));
+      setSelectedIds(new Set());
+    }
+  };
+
+  // Upload callback — refresh file list and storage after closing modal
+  const handleUploadComplete = async () => {
+    setIsUploadOpen(false);
+    await refreshFilesAndStorage();
+  };
+
   // Download handler
   const handleDownload = async (file) => {
     try {
-      const token = localStorage.getItem('token');
-      const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000/api';
-      
-      // Fetch the special download URL which has Content-Disposition set
-      const response = await fetch(`${API_URL}/files/${file.id}/download`, {
-        headers: { 'Authorization': token ? `Bearer ${token}` : '' }
-      });
-      
-      if (!response.ok) throw new Error('Download request failed');
-      
-      const data = await response.json();
+      const data = await getDownloadUrlApi(file.id);
       if (data.download_url) {
         const link = document.createElement('a');
         link.href = data.download_url;
@@ -393,9 +570,14 @@ export default function FilesPage() {
   };
 
   // Stats from real data
-  const usedGB = storage ? (storage.used_bytes / (1024 * 1024 * 1024)).toFixed(1) : '0';
-  const limitGB = storage ? (storage.limit_bytes / (1024 * 1024 * 1024)).toFixed(0) : '10';
-  const usedPercent = storage ? Math.round(storage.percentage || (storage.used_bytes / storage.limit_bytes * 100)) : 0;
+  const usedBytes = storage?.used_bytes || 0;
+  const limitBytes = storage?.limit_bytes || 10 * 1024 * 1024 * 1024;
+  const usedGB = usedBytes > 0 && usedBytes < 100 * 1024 * 1024
+    ? (usedBytes / (1024 * 1024 * 1024)).toFixed(2)
+    : (usedBytes / (1024 * 1024 * 1024)).toFixed(1);
+  const limitGB = (limitBytes / (1024 * 1024 * 1024)).toFixed(0);
+  const rawPct = storage?.percentage ?? (limitBytes > 0 ? (usedBytes / limitBytes) * 100 : 0);
+  const usedPercent = usedBytes > 0 && rawPct < 1 ? Number(rawPct.toFixed(1)) : Math.round(rawPct);
 
   const stats = [
     { label: 'Total Files', value: String(allFiles.length), change: `${allFiles.length} active files`, icon: File, trend: 'up' },
@@ -405,6 +587,7 @@ export default function FilesPage() {
   ];
 
   const quickActions = [
+    { label: 'New Folder', icon: FolderPlus, action: () => setIsNewFolderOpen(true) },
     { label: 'Upload File', icon: Upload, action: () => setIsUploadOpen(true) },
   ];
 
@@ -478,6 +661,54 @@ export default function FilesPage() {
       )}
 
 
+      {/* Breadcrumbs + Smart Category Filters */}
+      {isDashboard && (
+        <div className="mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          {/* Breadcrumbs */}
+          <div className="flex items-center gap-1 text-xs overflow-x-auto py-1">
+            {breadcrumbs.map((crumb, idx) => {
+              const isLast = idx === breadcrumbs.length - 1;
+              return (
+                <div key={crumb.id || 'root'} className="flex items-center gap-1 flex-shrink-0">
+                  {idx > 0 && <ChevronRight size={13} className="text-gray-400 dark:text-[#555870]" />}
+                  <button
+                    onClick={() => { setCurrentFolderId(crumb.id); setSelectedIds(new Set()); }}
+                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg transition-colors ${
+                      isLast
+                        ? 'bg-gray-100 dark:bg-[#1e2235] text-gray-900 dark:text-[#e8e9f0] font-medium'
+                        : 'text-gray-500 dark:text-[#8b8fa8] hover:bg-gray-100 dark:hover:bg-[#1e2235] hover:text-gray-900 dark:hover:text-[#e8e9f0]'
+                    }`}
+                  >
+                    {idx === 0 && <Home size={12} />}
+                    <span>{crumb.name}</span>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Smart Category Filter Chips */}
+          <div className="flex items-center gap-1.5 overflow-x-auto py-1">
+            {CATEGORIES.map((cat) => {
+              const active = activeCategory === cat.key;
+              return (
+                <button
+                  key={cat.key}
+                  onClick={() => setActiveCategory(cat.key)}
+                  className={`px-3 py-1 rounded-full text-xs transition-colors flex-shrink-0 border ${
+                    active
+                      ? 'bg-[#4f6ef7] text-white border-[#4f6ef7]'
+                      : 'bg-white dark:bg-[#13151c] text-gray-500 dark:text-[#8b8fa8] border-gray-200 dark:border-[#1f2130] hover:border-gray-300 dark:hover:border-[#2a2d3e]'
+                  }`}
+                >
+                  {cat.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Bulk Action Bar */}
       {someSelected && (
         <div className="mb-4 flex items-center gap-3 bg-gray-100 dark:bg-[#1e2235] text-gray-900 dark:text-[#e8e9f0] rounded-xl px-5 py-3 shadow-lg border border-gray-200 dark:border-[#1f2130]">
@@ -488,6 +719,13 @@ export default function FilesPage() {
               <button className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-[#13151c] hover:bg-gray-50 dark:hover:bg-[#1a1c26] transition-colors text-xs border border-gray-200 dark:border-[#1f2130]">
                 <Download size={13} />
                 Download
+              </button>
+              <button
+                onClick={() => setMoveTarget({ type: 'bulk', fileIds: [...selectedIds] })}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-[#13151c] hover:bg-gray-50 dark:hover:bg-[#1a1c26] transition-colors text-xs border border-gray-200 dark:border-[#1f2130]"
+              >
+                <FolderInput size={13} />
+                Move
               </button>
               <button
                 onClick={() => setShareBulk(true)}
@@ -545,12 +783,17 @@ export default function FilesPage() {
         viewMode={viewMode}
         setViewMode={setViewMode}
       />
-       {/* Files */}
-      {files.length === 0 ? (
+       {/* Files & Folders */}
+      {files.length === 0 && visibleFolders.length === 0 ? (
         <EmptyState isTrash={isTrash} filterType={filterType} />
       ) : viewMode === 'list' ? (
         <FileListView
           files={files}
+          folders={visibleFolders}
+          folderItemCounts={folderItemCounts}
+          onOpenFolder={(id) => { setCurrentFolderId(id); setSelectedIds(new Set()); }}
+          onRenameFolder={(folder) => setRenamingFolder(folder)}
+          onDeleteFolder={handleDeleteFolder}
           selectedIds={selectedIds}
           toggleSelect={toggleSelect}
           allSelected={allSelected}
@@ -565,6 +808,11 @@ export default function FilesPage() {
       ) : (
         <FileGridView
           files={files}
+          folders={visibleFolders}
+          folderItemCounts={folderItemCounts}
+          onOpenFolder={(id) => { setCurrentFolderId(id); setSelectedIds(new Set()); }}
+          onRenameFolder={(folder) => setRenamingFolder(folder)}
+          onDeleteFolder={handleDeleteFolder}
           selectedIds={selectedIds}
           toggleSelect={toggleSelect}
           setSelectedFile={setSelectedFile}
@@ -604,6 +852,7 @@ export default function FilesPage() {
               onDownload={handleDownload}
               onShare={(file) => setShareFile(file)}
               onShareCreated={handleShareCreated}
+              onMove={(file) => setMoveTarget({ type: 'single', file })}
             />
           </>
         )}
@@ -614,6 +863,43 @@ export default function FilesPage() {
         <UploadModal
           onClose={() => setIsUploadOpen(false)}
           onUpload={handleUploadComplete}
+          onFileUploaded={refreshFilesAndStorage}
+          folderId={isDashboard ? currentFolderId : null}
+          folderName={isDashboard ? currentFolderName : null}
+        />
+      )}
+
+      {/* Create Folder Modal */}
+      {isNewFolderOpen && (
+        <FolderFormModal
+          mode="create"
+          onClose={() => setIsNewFolderOpen(false)}
+          onSubmit={handleCreateFolder}
+        />
+      )}
+
+      {/* Rename Folder Modal */}
+      {renamingFolder && (
+        <FolderFormModal
+          mode="rename"
+          initialName={renamingFolder.name}
+          onClose={() => setRenamingFolder(null)}
+          onSubmit={handleRenameFolder}
+        />
+      )}
+
+      {/* Move to Folder Modal */}
+      {moveTarget && (
+        <MoveToFolderModal
+          folders={folders || []}
+          itemLabel={
+            moveTarget.type === 'single'
+              ? moveTarget.file.name
+              : `${moveTarget.fileIds.length} selected files`
+          }
+          currentFolderId={moveTarget.type === 'single' ? moveTarget.file.folder_id || null : currentFolderId}
+          onClose={() => setMoveTarget(null)}
+          onMove={handleMoveFiles}
         />
       )}
 

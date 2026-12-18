@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { motion } from 'motion/react';
 import { useNavigate } from 'react-router-dom';
+import { useAuth } from '../context/AuthContext';
 import {
   Lock,
   Zap,
@@ -37,7 +38,7 @@ function useReveal(threshold = 0.15) {
 function Navbar() {
   const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
-  const token = localStorage.getItem('token');
+  const { token } = useAuth();
 
   const navLinks = [
     { label: 'Features', href: '#features' },

@@ -1,3 +1,5 @@
+import hashlib
+import secrets
 import bcrypt
 from jose import JWTError, jwt
 from datetime import datetime, timedelta
@@ -19,8 +21,18 @@ def verify_password(plain: str, hashed: str) -> bool:
 
 def create_access_token(data: dict) -> str:
     expire = datetime.utcnow() + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
-    to_encode = {**data, 'exp': expire}
+    to_encode = {**data, "type": "access", "exp": expire}
     return jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
+
+
+def generate_refresh_token() -> str:
+    """Generate a high-entropy opaque refresh token."""
+    return secrets.token_urlsafe(48)
+
+
+def hash_token(token: str) -> str:
+    """Hash a token with SHA-256 before storing in MongoDB."""
+    return hashlib.sha256(token.encode('utf-8')).hexdigest()
 
 
 def create_reset_token(email: str) -> str:

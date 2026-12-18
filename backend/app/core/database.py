@@ -11,6 +11,8 @@ db = client["cloudvault"] # Real database name
 
 users_col = db["login details"]
 files_col = db["files"]
+folders_col = db["folders"]
+refresh_tokens_col = db["refresh_tokens"]
 
 # More accurate initialization log
 try:

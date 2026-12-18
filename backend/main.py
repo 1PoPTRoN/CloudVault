@@ -2,7 +2,7 @@ import logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 import httpx
-from app.api import auth, files, share
+from app.api import auth, files, share, folders
 from app.core.database import db
 
 app = FastAPI(title="CloudVault API")
@@ -39,6 +39,7 @@ app.add_middleware(
 
 app.include_router(auth.router, prefix="/api/auth", tags=["auth"])
 app.include_router(files.router, prefix="/api/files", tags=["files"])
+app.include_router(folders.router, prefix="/api/folders", tags=["folders"])
 app.include_router(share.router, prefix="/api/share", tags=["share"])
 
 @app.on_event("startup")
@@ -53,6 +54,12 @@ async def create_ttl_index():
         logging.info("TTL index created: files expire 7 days after upload")
     except Exception as e:
         logging.warning(f"TTL index creation skipped: {e}")
+
+    try:
+        await db.refresh_tokens.create_index("token_hash", unique=True, name="refresh_token_hash_uidx")
+        await db.refresh_tokens.create_index("expires_at", expireAfterSeconds=0, name="refresh_token_ttl")
+    except Exception as e:
+        logging.warning(f"Refresh token index creation skipped: {e}")
 
 
 @app.get("/")

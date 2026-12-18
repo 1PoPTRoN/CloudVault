@@ -236,9 +236,9 @@ export default function FilePreviewModal({ file, onClose, onDownload }) {
             <div className="w-full h-full flex flex-col items-center">
               {file.url ? (
                 <iframe
-                  src={`https://docs.google.com/gview?url=${encodeURIComponent(file.url)}&embedded=true`}
-                  className="w-full rounded-lg overflow-hidden"
-                  style={{ height: '80vh', maxWidth: isFullscreen ? '1200px' : '800px' }}
+                  src={file.url}
+                  className="w-full rounded-lg overflow-hidden bg-white"
+                  style={{ height: '80vh', maxWidth: isFullscreen ? '1200px' : '900px' }}
                   frameBorder="0"
                   title={file.name}
                 />

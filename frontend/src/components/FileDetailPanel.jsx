@@ -9,6 +9,7 @@ import {
   HardDrive,
   FileType,
   Eye,
+  FolderInput,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import FilePreviewModal from './FilePreviewModal';
@@ -27,7 +28,7 @@ function formatExpiry(dateStr) {
   return `${minutes}m left`;
 }
 
-export default function FileDetailPanel({ file, onClose, onDelete, onDownload, onShare, onShareCreated }) {
+export default function FileDetailPanel({ file, onClose, onDelete, onDownload, onShare, onShareCreated, onMove }) {
   const [activeTab, setActiveTab] = useState('details');
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
   const [isShareOpen, setIsShareOpen] = useState(false);
@@ -64,7 +65,7 @@ export default function FileDetailPanel({ file, onClose, onDelete, onDownload, o
           </p>
 
           {/* Quick Actions */}
-          <div className="flex items-center gap-2 mt-5">
+          <div className="flex flex-wrap items-center justify-center gap-2 mt-5">
             <button
               onClick={() => onDownload && onDownload(file)}
               className="flex items-center gap-1.5 px-3 py-2 bg-[#4f6ef7] text-white rounded-lg text-xs hover:bg-[#3d5bd9] transition-colors"
@@ -86,6 +87,15 @@ export default function FileDetailPanel({ file, onClose, onDelete, onDownload, o
               <Eye size={13} />
               Preview
             </button>
+            {onMove && (
+              <button
+                onClick={() => onMove(file)}
+                className="flex items-center gap-1.5 px-3 py-2 bg-gray-100 dark:bg-[#1e2235] text-gray-500 dark:text-[#8b8fa8] rounded-lg text-xs hover:bg-gray-200 dark:hover:bg-[#1a1c26] border border-gray-200 dark:border-[#1f2130] transition-colors"
+              >
+                <FolderInput size={13} />
+                Move
+              </button>
+            )}
           </div>
         </div>
 

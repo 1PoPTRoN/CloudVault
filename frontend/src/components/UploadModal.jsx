@@ -2,7 +2,7 @@ import { useState, useCallback, useRef } from 'react';
 import { X, Upload, FileText, Trash2, CheckCircle2 } from 'lucide-react';
 import { uploadFileApi } from '../services/api';
 
-export default function UploadModal({ onClose, onUpload }) {
+export default function UploadModal({ onClose, onUpload, onFileUploaded, folderId = null, folderName = null }) {
   const [isDragging, setIsDragging] = useState(false);
   const [files, setFiles] = useState([]);
   const fileInputRef = useRef(null);
@@ -63,18 +63,25 @@ export default function UploadModal({ onClose, onUpload }) {
             f.id === fItem.id ? { ...f, progress: percent } : f
           )
         );
-      });
+      }, folderId);
 
       setFiles((prev) =>
         prev.map((f) =>
-          f.id === fItem.id ? { ...f, progress: 100, status: 'complete' } : f
+          f.id === fItem.id
+            ? { ...f, progress: 100, status: 'complete', deduplicated: Boolean(result?.deduplicated), multipart: Boolean(result?.multipart) }
+            : f
         )
       );
+      if (onFileUploaded) {
+        onFileUploaded();
+      }
     } catch (err) {
       console.error('Upload failed', err);
       setFiles((prev) =>
         prev.map((f) =>
-          f.id === fItem.id ? { ...f, status: 'error', progress: 0 } : f
+          f.id === fItem.id
+            ? { ...f, status: 'error', progress: 0, errorMessage: err?.message || 'Upload failed' }
+            : f
         )
       );
     }
@@ -100,7 +107,9 @@ export default function UploadModal({ onClose, onUpload }) {
         <div className="flex items-center justify-between px-6 py-4 border-b border-gray-200 dark:border-[#1e2030]">
           <div>
             <h3 className="text-gray-900 dark:text-[#e8e9f0]">Upload Files</h3>
-            <p className="text-xs text-gray-500 dark:text-[#555870] mt-0.5">Files are stored securely</p>
+            <p className="text-xs text-gray-500 dark:text-[#555870] mt-0.5">
+              {folderName ? `Uploading to: ${folderName}` : 'Uploading to: My Files (Root)'}
+            </p>
           </div>
           <button
             onClick={onClose}
@@ -164,6 +173,20 @@ export default function UploadModal({ onClose, onUpload }) {
                       <p className="text-sm text-gray-500 dark:text-[#8b8fa8] truncate">{file.name}</p>
                       <span className="text-[10px] text-gray-500 dark:text-[#555870] ml-2 flex-shrink-0">{file.size}</span>
                     </div>
+                    {file.status === 'complete' && file.deduplicated && (
+                      <p className="text-[11px] text-[#4f6ef7] mt-0.5">Instant upload (deduplicated via SHA-256)</p>
+                    )}
+                    {file.status === 'complete' && file.multipart && (
+                      <p className="text-[11px] text-emerald-500 mt-0.5">Uploaded via 4x parallel S3 streams</p>
+                    )}
+                    {file.status !== 'complete' && file.status !== 'error' && file.sizeBytes >= 20 * 1024 * 1024 && (
+                      <p className="text-[10px] text-gray-500 dark:text-[#555870] mt-0.5">
+                        Uploading via 4x parallel S3 streams ({file.progress}%)
+                      </p>
+                    )}
+                    {file.status === 'error' && file.errorMessage && (
+                      <p className="text-[11px] text-[#e05c5c] mt-0.5 truncate">{file.errorMessage}</p>
+                    )}
                     {file.status !== 'complete' && file.status !== 'error' && (
                       <div className="w-full h-1 bg-gray-200 dark:bg-[#1e2030] rounded-full mt-1.5 overflow-hidden">
                         <div

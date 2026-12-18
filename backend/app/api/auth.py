@@ -1,16 +1,20 @@
-from fastapi import APIRouter, Depends, HTTPException
+import secrets
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.security import OAuth2PasswordRequestForm
-from datetime import datetime
+from datetime import datetime, timedelta
+from bson import ObjectId
 from app.schemas import (
     UserCreate, UserOut, Token, GoogleAuthRequest,
     ForgotPasswordRequest, ResetPasswordRequest,
     ChangePasswordRequest,
 )
+from app.api.deps import get_current_user
 from app.core.security import (
     hash_password, verify_password, create_access_token,
     create_reset_token, verify_reset_token,
+    generate_refresh_token, hash_token,
 )
-from app.core.database import users_col
+from app.core.database import users_col, refresh_tokens_col
 from app.core.email import send_password_reset_email
 from google.oauth2 import id_token
 from google.auth.transport import requests
@@ -18,6 +22,57 @@ from google.auth.transport import requests
 from app.core.config import settings
 
 router = APIRouter()
+
+REFRESH_COOKIE_NAME = "cv_refresh_token"
+
+
+def _cookie_flags(request: Request) -> dict:
+    is_https = (
+        request.url.scheme == "https"
+        or request.headers.get("x-forwarded-proto", "").lower() == "https"
+        or (settings.FRONTEND_URL or "").startswith("https://")
+    )
+    return {
+        "httponly": True,
+        "secure": is_https,
+        "samesite": "none" if is_https else "lax",
+        "path": "/api/auth",
+    }
+
+
+async def _issue_refresh_cookie(
+    response: Response,
+    request: Request,
+    user_id: str,
+    family_id: str | None = None,
+) -> None:
+    raw_token = generate_refresh_token()
+    family = family_id or secrets.token_hex(16)
+    now = datetime.utcnow()
+    await refresh_tokens_col.insert_one({
+        "token_hash": hash_token(raw_token),
+        "user_id": user_id,
+        "family_id": family,
+        "used": False,
+        "revoked": False,
+        "expires_at": now + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
+        "created_at": now,
+    })
+    response.set_cookie(
+        key=REFRESH_COOKIE_NAME,
+        value=raw_token,
+        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
+        **_cookie_flags(request),
+    )
+
+
+def _clear_refresh_cookie(response: Response, request: Request) -> None:
+    response.delete_cookie(key=REFRESH_COOKIE_NAME, **_cookie_flags(request))
+
+
+def _require_csrf_header(request: Request) -> None:
+    if request.headers.get("X-Requested-With") != "CloudVault":
+        raise HTTPException(status_code=403, detail="Missing CSRF protection header")
 
 
 @router.post("/register", response_model=UserOut)
@@ -42,12 +97,18 @@ async def register(user: UserCreate):
 
 
 @router.post("/login", response_model=Token)
-async def login(form_data: OAuth2PasswordRequestForm = Depends()):
+async def login(
+    request: Request,
+    response: Response,
+    form_data: OAuth2PasswordRequestForm = Depends(),
+):
     user = await users_col.find_one({"email": form_data.username})
     if not user or not verify_password(form_data.password, user["hashed_password"]):
         raise HTTPException(status_code=400, detail="Incorrect email or password")
 
-    access_token = create_access_token(data={"sub": str(user["_id"])})
+    user_id = str(user["_id"])
+    access_token = create_access_token(data={"sub": user_id})
+    await _issue_refresh_cookie(response, request, user_id)
     return {
         "access_token": access_token,
         "token_type": "bearer",
@@ -58,12 +119,16 @@ async def login(form_data: OAuth2PasswordRequestForm = Depends()):
 
 
 @router.post("/google", response_model=Token)
-async def google_auth(request: GoogleAuthRequest):
+async def google_auth(
+    payload: GoogleAuthRequest,
+    request: Request,
+    response: Response,
+):
     try:
         audience = settings.GOOGLE_CLIENT_ID if settings.GOOGLE_CLIENT_ID != "YOUR_GOOGLE_CLIENT_ID" else None
 
         idinfo = id_token.verify_oauth2_token(
-            request.credential,
+            payload.credential,
             requests.Request(),
             audience,
             clock_skew_in_seconds=10
@@ -92,6 +157,7 @@ async def google_auth(request: GoogleAuthRequest):
             user_id = str(user["_id"])
 
         access_token = create_access_token(data={"sub": user_id})
+        await _issue_refresh_cookie(response, request, user_id)
         display_name = user.get("full_name", name) if user else name
 
         return {
@@ -106,18 +172,96 @@ async def google_auth(request: GoogleAuthRequest):
         raise HTTPException(status_code=401, detail=f"Invalid Google token: {str(e)}")
 
 
+@router.post("/refresh", response_model=Token)
+async def refresh_session(request: Request, response: Response):
+    """Rotate HttpOnly refresh cookie and return a fresh short-lived access token."""
+    _require_csrf_header(request)
+    raw_token = request.cookies.get(REFRESH_COOKIE_NAME)
+    if not raw_token:
+        raise HTTPException(status_code=401, detail="Missing refresh token")
+
+    token_hash = hash_token(raw_token)
+    token_doc = await refresh_tokens_col.find_one({"token_hash": token_hash})
+    if not token_doc:
+        _clear_refresh_cookie(response, request)
+        raise HTTPException(status_code=401, detail="Invalid refresh token")
+
+    # Reuse / revocation detection — revoke entire session family if replayed
+    if token_doc.get("used") or token_doc.get("revoked"):
+        await refresh_tokens_col.update_many(
+            {"family_id": token_doc["family_id"]},
+            {"$set": {"revoked": True}},
+        )
+        _clear_refresh_cookie(response, request)
+        raise HTTPException(status_code=401, detail="Session revoked. Please log in again.")
+
+    if token_doc["expires_at"] < datetime.utcnow():
+        await refresh_tokens_col.update_one(
+            {"_id": token_doc["_id"]},
+            {"$set": {"revoked": True}},
+        )
+        _clear_refresh_cookie(response, request)
+        raise HTTPException(status_code=401, detail="Refresh token expired")
+
+    # Atomically mark this refresh token as used (prevents double-spend race)
+    claimed = await refresh_tokens_col.find_one_and_update(
+        {"_id": token_doc["_id"], "used": False, "revoked": False},
+        {"$set": {"used": True, "used_at": datetime.utcnow()}},
+    )
+    if not claimed:
+        await refresh_tokens_col.update_many(
+            {"family_id": token_doc["family_id"]},
+            {"$set": {"revoked": True}},
+        )
+        _clear_refresh_cookie(response, request)
+        raise HTTPException(status_code=401, detail="Refresh token already used")
+
+    user = await users_col.find_one({"_id": ObjectId(token_doc["user_id"])})
+    if not user:
+        _clear_refresh_cookie(response, request)
+        raise HTTPException(status_code=401, detail="User not found")
+
+    user_id = str(user["_id"])
+    new_access = create_access_token(data={"sub": user_id})
+    await _issue_refresh_cookie(response, request, user_id, family_id=token_doc["family_id"])
+
+    return {
+        "access_token": new_access,
+        "token_type": "bearer",
+        "full_name": user.get("full_name", "User"),
+        "auth_provider": user.get("auth_provider", "email"),
+        "email": user.get("email", ""),
+    }
+
+
+@router.post("/logout")
+async def logout(request: Request, response: Response):
+    """Revoke the refresh token family in MongoDB and clear the HttpOnly cookie."""
+    _require_csrf_header(request)
+    raw_token = request.cookies.get(REFRESH_COOKIE_NAME)
+    if raw_token:
+        token_doc = await refresh_tokens_col.find_one({"token_hash": hash_token(raw_token)})
+        if token_doc:
+            await refresh_tokens_col.update_many(
+                {"family_id": token_doc["family_id"]},
+                {"$set": {"revoked": True}},
+            )
+    _clear_refresh_cookie(response, request)
+    return {"message": "Logged out successfully"}
+
+
 @router.get("/me", response_model=UserOut)
-async def get_me(current_user: UserOut = Depends(__import__("app.api.deps", fromlist=["get_current_user"]).get_current_user)):
+async def get_me(current_user: UserOut = Depends(get_current_user)):
     return current_user
 
 
 @router.post("/change-password")
 async def change_password(
     body: ChangePasswordRequest,
-    current_user=Depends(__import__("app.api.deps", fromlist=["get_current_user"]).get_current_user),
+    current_user: UserOut = Depends(get_current_user),
 ):
     """Change password (for email users) or set a new password (for Google users)."""
-    user = await users_col.find_one({"_id": __import__("bson").ObjectId(current_user.id)})
+    user = await users_col.find_one({"_id": ObjectId(current_user.id)})
 
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
@@ -128,6 +272,9 @@ async def change_password(
             raise HTTPException(status_code=400, detail="Google accounts don't have a password")
         hashed_pw = hash_password(body.new_password)
         await users_col.update_one({"_id": user["_id"]}, {"$set": {"hashed_password": hashed_pw}})
+        await refresh_tokens_col.update_many(
+            {"user_id": str(user["_id"])}, {"$set": {"revoked": True}}
+        )
         return {"message": "Password set successfully"}
 
     # Email users must verify current password
@@ -139,6 +286,9 @@ async def change_password(
 
     hashed_pw = hash_password(body.new_password)
     await users_col.update_one({"_id": user["_id"]}, {"$set": {"hashed_password": hashed_pw}})
+    await refresh_tokens_col.update_many(
+        {"user_id": str(user["_id"])}, {"$set": {"revoked": True}}
+    )
     return {"message": "Password changed successfully"}
 
 
@@ -178,5 +328,8 @@ async def reset_password(body: ResetPasswordRequest):
 
     hashed_pw = hash_password(body.new_password)
     await users_col.update_one({"_id": user["_id"]}, {"$set": {"hashed_password": hashed_pw}})
+    await refresh_tokens_col.update_many(
+        {"user_id": str(user["_id"])}, {"$set": {"revoked": True}}
+    )
 
     return {"message": "Password updated successfully. You can now log in."}
